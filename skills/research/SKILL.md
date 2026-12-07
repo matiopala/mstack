@@ -9,55 +9,8 @@ Flow tracing also draws on pstack's how:
 https://github.com/cursor/plugins/blob/main/pstack/skills/how/SKILL.md
 -->
 
-## Establish the question
+Start with the question the available context leaves open. For behavior questions, trace a representative action from its entry point through validation and state ownership to the result, including a relevant failure path. Check the code, consumers, tests and accepted decisions that bear on the question. A project verification recipe can point to the harness. Confirm what it exercises. Parallelize independent questions when useful and permitted.
 
-Read the question, intended outcome, scope, and available requirements. When
-given a task record, read its brief, status, and relevant linked context.
-Reuse findings from earlier discussion and investigation.
+Report what happens today, where the evidence comes from, what could regress and which check could resolve the uncertainty. Distinguish source-based conclusions, observed runs and assumptions. Identify the revision and relevant local edits. Recheck affected code when reusing earlier findings. Ask one plain-text question at a time and wait when only the user can settle a consequential choice.
 
-Ask only about consequential gaps that available context cannot resolve.
-Investigate factual gaps before asking; resolve dependent questions in order.
-When clarification is needed, ask exactly one focused question per message in
-plain text, then wait for the user's answer before choosing the next question.
-Do not use structured question widgets, batch questions, or combine multiple
-requests into one question. Brief options and a recommendation with a short
-rationale are welcome; allow free-form answers and adjustments.
-
-Consult relevant accepted decision records. Load [adr](../adr/SKILL.md) only
-when a consequential choice warrants creating or revising a record.
-
-## Investigate
-
-Trace affected behavior, dependencies, boundaries, existing patterns, and
-tests around specific questions. Verify assumptions against current code.
-
-Consult an existing project verification skill and relevant feature recipes
-before rediscovering setup and harnesses. Treat them as leads, not proof of
-current behavior. Their absence does not require creating one during research.
-
-For behavior questions, follow a concrete example from its entry point through
-validation, component boundaries, and state ownership to the observable result.
-Include relevant failure paths and source references. Scale the trace to the
-question; a list of related files alone does not explain the behavior.
-
-Use parallel research for independent questions when useful and available.
-Give each investigation a bounded question and reconcile its findings.
-
-Identify regression risks and how the desired outcome can be demonstrated.
-Return to the user when a discovery changes a consequential requirement or
-tradeoff, honoring decisions and authorization already given.
-
-## Hand off the findings
-
-Report concise answers with code references, relevant constraints, regression
-risks, verification options, and remaining uncertainties. Distinguish observed
-facts from assumptions and recommendations.
-
-Record the relevant revision and any uncommitted changes that affect the
-findings. When reusing research, recheck the affected code for changes.
-
-When using a task record, add relevant findings there without replacing its
-brief, acceptance criteria, progress, or evidence. Otherwise, follow the
-user's requested output format and project conventions; a task record is optional.
-
-Continue to planning or implementation only when covered by the user's request.
+Return findings in the existing task or requested format. Use [adr](../adr/SKILL.md) when a consequential choice warrants a record. Continue into planning or implementation only within the user's request.

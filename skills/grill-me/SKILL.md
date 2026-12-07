@@ -7,34 +7,8 @@ description: Conduct an in-depth interview about a topic, task, idea, or decisio
 https://github.com/mattpocock/skills/blob/a6bdfd9fed6c17d21b306aeb7ff6a0de8b72ef3c/grill-me/SKILL.md
 -->
 
-Interview the user until you share a clear understanding of the requested
-topic, plan, or decision. Examine assumptions and work through consequential
-choices in dependency order, resolving foundational questions before the
-choices that depend on them.
+Read the brief and available context first. Reopen a settled choice only when new evidence changes its implications. Work through consequential uncertainties in dependency order. Ask exactly one focused plain-text question per message and wait for the answer. Offer a recommendation with a brief reason when it helps. Leave room for a different answer.
 
-In every interview, including within `deliver`, ask exactly one focused
-question per message in plain text. Wait for the user's answer before choosing
-the next question. Do not use structured question widgets, batch questions,
-or combine multiple requests into one question. Brief options and a
-recommendation with a short rationale are welcome; allow free-form answers
-and adjustments.
+Challenge ambiguity, contradictions and unsupported assumptions with a concrete case. During delivery, ask what the person should experience or which outcome they want when two choices conflict. Investigate facts you can establish yourself. Leave routine implementation choices to the implementer.
 
-Investigate available context, files, code, and other accessible sources before
-asking for facts you can establish yourself. Reuse settled decisions; revisit
-them only when new evidence changes their implications.
-
-Challenge vague answers, contradictions, and unsupported assumptions
-respectfully. Keep questions focused on gaps that matter to the requested scope.
-
-## Completion and handoff
-
-Finish when the goal, scope, relevant constraints, and consequential decisions
-are clear, including any completion criteria from the calling workflow. Skip
-questions already answered by context. Summarize decisions and remaining gaps;
-continue directly into further work already authorized. An interview-only
-request or a request to stop ends with the summary.
-
-Keep findings in the conversation unless the requested output or calling
-workflow requires a record. Create ADRs only when the user explicitly requests
-decision records; an interview or delivery request alone does not request ADR
-capture during this stage.
+Finish when the requested topic is understood well enough for the next step. Summarize decisions and remaining uncertainties in the conversation or existing task. An interview-only request ends there. Continue directly into further work already authorized. Create an ADR during the interview only on explicit request.

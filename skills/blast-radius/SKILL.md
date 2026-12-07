@@ -7,47 +7,8 @@ description: Assess what a proposed or implemented change could break beyond the
 https://github.com/cursor/plugins/blob/main/pstack/skills/blast-radius/SKILL.md
 -->
 
-Identify meaningful regression risks and the evidence needed to resolve them.
+Start with the proposal or scoped diff and the existing behavior that must keep working. Reuse earlier research. Trace beyond direct callers to external contracts, independent readers of stored data, pinned dependencies, shared state, lifecycle ordering or versions that coexist during rollout. Prioritize concrete failures by impact and actual exposure.
 
-## Trace the change
+For each material risk, name the triggering case, affected consumer, consequence and the assumption that protects it. Cite the source. Reuse a regression test or propose the smallest check at the affected boundary. Run it when it resolves the uncertainty.
 
-Establish the intended behavior and review scope from the diff, proposal,
-and relevant context. Identify existing behavior that must remain working.
-
-Follow effects beyond direct callers: external contracts, stored data,
-pinned dependencies, lifecycle ordering, shared state, and rollout
-compatibility. Investigate specific failure scenarios with source references.
-Prioritize by impact and realistic exposure; do not invent probability estimates.
-
-## Check the risks
-
-Identify the assumptions that protect affected behavior. Run focused checks
-when they resolve a concrete uncertainty; source-backed assessment can otherwise
-suffice. Reuse existing regression tests or a small reproduction, exercising
-real components and affected boundaries.
-
-Distinguish source-based reasoning from executed checks and observations in
-the running app. Record what ran, the result, and relevant code state and
-conditions. Leave unsupported claims visibly unproven.
-
-For a proposed change, current-system checks establish constraints and
-baseline behavior; verification of the eventual implementation remains open.
-
-Stay within the requested review scope. Recommend product fixes unless the
-user also asked for implementation.
-
-## Explain the result
-
-Explain the findings in plain language, preserving priorities, evidence,
-uncertainty, and recommended actions.
-
-Lead with the most important consequence, then cover:
-
-- What changes and which existing behaviors are affected.
-- Confirmed problems and unresolved risks, each with a triggering scenario,
-  supporting reference, and impact.
-- Risks checked and ruled out, with the evidence and its limits.
-- The smallest fixes or regression checks needed before delivery.
-
-Do not imply that checking the identified risks proves the entire system
-free of regressions.
+Return confirmed issues, risks ruled out and remaining unknowns. Distinguish source-based reasoning from an executed check, recording the tested revision, conditions and result. A current-system check can establish a baseline for a proposal. Evidence about changed behavior requires the changed code. Recommend fixes within the review scope.
