@@ -193,7 +193,7 @@ class InstallerTests(unittest.TestCase):
                     self.assertFalse(unused.exists())
 
     def test_independent_skills_install_without_companions(self):
-        for skill in ("prototype", "session-review", "code-review", "design-review",
+        for skill in ("crux", "prototype", "session-review", "code-review", "design-review",
                       "blast-radius", "bro", "create-verification-skill",
                       "maintain-verification-skill", "design-verification", "method"):
             for harness in ("codex", "pi", "claude"):

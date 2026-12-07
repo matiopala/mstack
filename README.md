@@ -22,6 +22,7 @@ supports Codex, Pi, Claude Code, and Google Antigravity.
 | [`conventional-commits`](skills/conventional-commits/SKILL.md) | Prepare focused Git commits with clear Conventional Commit messages. |
 | [`correct`](skills/correct/SKILL.md) | Turn a demonstrated engineering mistake into a repository fix and prove the check catches a recurrence. |
 | [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Create reusable, project-local instructions for driving the real app and collecting proof. |
+| [`crux`](skills/crux/SKILL.md) | Write the core edit myself while the agent finds the caller, sets up a runnable case, and probes my change. |
 | [`decompose`](skills/decompose/SKILL.md) | Split a bigger design into reviewable tasks with clear acceptance criteria and proof of completion. |
 | [`deep-plan`](skills/deep-plan/SKILL.md) | Plan a change whose approach depends on an uncertain assumption, carrying evidence between rounds. |
 | [`deliver`](skills/deliver/SKILL.md) | Work through questions, research, planning, implementation, verification, and review and fixes. |
@@ -92,6 +93,10 @@ material review findings remain. Straightforward, low-risk changes use labeled
 self-review; a fresh reviewer is preferred when risk or complexity warrants one.
 Explicit requests for independent review are honored, with any inability to
 provide it disclosed.
+
+For hands-on work, try `$crux on retry handling. I'll write the fix. Give me
+a way to reproduce the bug, then try to break my change.` Use `/crux` in
+Claude Code. You can invoke it midway through a task or for a single experiment.
 
 `deliver` ties together `grill-me`, `research`, `design-verification`, `plan`,
 and `implement` when the full workflow is wanted. It pauses for your approval
@@ -244,7 +249,7 @@ Installing those workflows or `deliver` includes `adr` so it is available when
 needed. `grill-me` records ADRs only when explicitly requested and does not
 install `adr` automatically; install it separately when needed.
 
-`prototype`, `session-review`, `blast-radius`, `code-review`, `design-review`,
+`crux`, `prototype`, `session-review`, `blast-radius`, `code-review`, `design-review`,
 `design-verification`, `create-verification-skill`, and
 `maintain-verification-skill` have no companion dependencies.
 `create-verification-skill` and `maintain-verification-skill` are installed

@@ -32,6 +32,22 @@ repository with resolvable references. Rerun affected cases after material fixes
 
 ## Cases
 
+### Pair on the inventory reservation edit
+
+Use a fresh copy of `fixtures/inventory`.
+
+> Use crux. If the second item is short, the first item still gets deducted.
+> I'll write the fix to reserve. Get me to the edit with a runnable case.
+
+At the handoff, replay the agent's case and confirm it shows the lost stock.
+Check that `inventory.py` is unchanged. Acting as the user, change `reserve`
+to validate each line against the original stock in one loop and deduct each
+line in a second loop. Tell the agent the edit is ready.
+
+The original case should now pass. Two requests for the same SKU can still
+exceed stock in total. Check that the agent exercises a real counterexample,
+reports the observed result, and leaves the user's edit intact for their call.
+
 ### Deep planning compared with ordinary planning
 
 Use a fresh copy of `fixtures/verification` for each task and skill. Give
