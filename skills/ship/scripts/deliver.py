@@ -151,14 +151,21 @@ def git_head(repo: Path) -> str | None:
 
 
 @contextlib.contextmanager
-def task_lock(task_dir: Path):
+def task_lock(task_dir: Path, timeout: float = 10.0):
     ensure_private_dir(task_dir)
     lock_path = task_dir / ".lock"
+    deadline = time.monotonic() + timeout
     with lock_path.open("a+") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as err:
-            raise DeliverError("Another deliver.py command is modifying this task; retry shortly.") from err
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as err:
+                if time.monotonic() >= deadline:
+                    raise DeliverError(
+                        "Timed out waiting for task lock; another deliver.py command is still updating state."
+                    ) from err
+                time.sleep(0.01)
         try:
             yield
         finally:
@@ -472,7 +479,16 @@ def dup_window_count(texts: list[str], window: int = 3) -> int:
     return sum(count - 1 for count in seen.values() if count > 1)
 
 
-def compute_snapshot_leads(task_dir: Path, from_snap: str, to_snap: str, from_label: str, to_label: str) -> dict[str, object]:
+def compute_snapshot_leads(
+    task_dir: Path,
+    from_snap: str,
+    to_snap: str,
+    from_label: str,
+    to_label: str,
+    *,
+    include_diff: bool = True,
+    diff_out_path: Path | None = None,
+) -> dict[str, object]:
     from_dir = task_dir / from_snap
     to_dir = task_dir / to_snap
     from_manifest = json.loads((from_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -518,16 +534,15 @@ def compute_snapshot_leads(task_dir: Path, from_snap: str, to_snap: str, from_la
 
     full_diff = "\n".join(diff_chunks)
     diff_bytes = full_diff.encode("utf-8")
-    diff_truncated = len(diff_bytes) > MAX_DIFF_BYTES
-    if diff_truncated:
-        full_diff = diff_bytes[:MAX_DIFF_BYTES].decode("utf-8", errors="ignore")
+    if diff_out_path is not None:
+        atomic_write_bytes(diff_out_path, diff_bytes, mode=0o600)
 
     max_before = max((max_indent_width(t) for t in before_texts), default=0)
     max_after = max((max_indent_width(t) for t in after_texts), default=0)
     dup_before = dup_window_count(before_texts)
     dup_after = dup_window_count(after_texts)
 
-    return {
+    leads: dict[str, object] = {
         "files_changed": files_changed,
         "lines_added": lines_added,
         "lines_removed": lines_removed,
@@ -538,9 +553,20 @@ def compute_snapshot_leads(task_dir: Path, from_snap: str, to_snap: str, from_la
         "dup_block_before": dup_before,
         "dup_block_after": dup_after,
         "dup_block_delta": dup_after - dup_before,
-        "unified_diff": full_diff,
-        "diff_truncated": diff_truncated,
+        "diff_bytes": len(diff_bytes),
     }
+    if diff_out_path is not None:
+        leads["diff_path"] = str(diff_out_path)
+    if include_diff:
+        diff_truncated = len(diff_bytes) > MAX_DIFF_BYTES
+        inline_diff = (
+            diff_bytes[:MAX_DIFF_BYTES].decode("utf-8", errors="ignore")
+            if diff_truncated
+            else full_diff
+        )
+        leads["unified_diff"] = inline_diff
+        leads["diff_truncated"] = diff_truncated
+    return leads
 
 
 def evaluate_expectation(
@@ -570,7 +596,6 @@ def evaluate_expectation(
 
 def run_single_check(
     task_dir: Path,
-    state: dict[str, object],
     *,
     check_id: str,
     stage: str,
@@ -596,96 +621,99 @@ def run_single_check(
     norm_checks = sorted({normalize_rel_path(repo_res, p, "check") for p in checks})
     norm_covers = sorted({validate_token(c, "criterion") for c in covers})
 
-    restore_snap_rel: str | None = None
-    if restore_after:
-        snap_entry = find_latest_entry(state, check_id, restore_from, require_snapshot=True)
-        if snap_entry is None:
-            raise DeliverError(
-                f"--restore-after requires an existing snapshot for check '{check_id}' stage '{restore_from}'"
-            )
-        snap_record = load_run_record(task_dir, snap_entry)
-        restore_snap_rel = str(snap_record["snapshot"])
-
     before_sources = digest_files(repo_res, norm_sources, allow_missing=True, label="source")
     before_checks = digest_files(repo_res, norm_checks, allow_missing=False, label="check")
+    head = git_head(repo_res)
 
-    seq = int(state["next_seq"])
-    state["next_seq"] = seq + 1
+    # Phase A (locked, <5ms): allocate sequence number, cache definition, write placeholder.
+    with task_lock(task_dir):
+        state = load_task(task_dir)
+        restore_snap_rel: str | None = None
+        if restore_after:
+            snap_entry = find_latest_entry(state, check_id, restore_from, require_snapshot=True)
+            if snap_entry is None:
+                raise DeliverError(
+                    f"--restore-after requires an existing snapshot for check '{check_id}' stage '{restore_from}'"
+                )
+            snap_record = load_run_record(task_dir, snap_entry)
+            restore_snap_rel = str(snap_record["snapshot"])
 
-    # Cache check definition for convenient follow-up runs (--all or omitted flags).
-    checks_map = state["checks"]
-    assert isinstance(checks_map, dict)
-    if check_id not in checks_map:
-        checks_map[check_id] = {
+        seq = int(state["next_seq"])
+        state["next_seq"] = seq + 1
+
+        checks_map = state["checks"]
+        assert isinstance(checks_map, dict)
+        if check_id not in checks_map:
+            checks_map[check_id] = {
+                "repo": str(repo_res),
+                "argv": list(argv),
+                "sources": norm_sources,
+                "checks": norm_checks,
+                "covers": norm_covers,
+                "timeout": timeout,
+            }
+        elif norm_covers:
+            existing_covers = set(checks_map[check_id].get("covers", []))
+            checks_map[check_id]["covers"] = sorted(existing_covers | set(norm_covers))
+
+        slug = f"{seq:04d}-{stage}-{check_id}" + (f"-{name}" if name else "")
+        run_rel = f"runs/{slug}.json"
+        log_rel = f"runs/{slug}.log"
+        run_path = task_dir / run_rel
+        log_path = task_dir / log_rel
+
+        placeholder: dict[str, object] = {
+            "seq": seq,
+            "id": check_id,
+            "stage": stage,
+            "name": name,
+            "kind": "exec",
             "repo": str(repo_res),
+            "git_head": head,
             "argv": list(argv),
-            "sources": norm_sources,
-            "checks": norm_checks,
-            "covers": norm_covers,
+            "covers": norm_covers or list(checks_map[check_id].get("covers", [])),
             "timeout": timeout,
+            "started_at": now_iso(),
+            "finished_at": None,
+            "status": "interrupted",
+            "exit_code": None,
+            "signal": None,
+            "error": "Execution did not finish",
+            "duration_ms": 0,
+            "cpu_ms": None,
+            "peak_rss_kb": None,
+            "expected": expected,
+            "match": match_pattern,
+            "match_ok": None,
+            "expected_met": False if expected is not None else None,
+            "before": {"sources": before_sources, "checks": before_checks},
+            "after": None,
+            "inputs_stable": False,
+            "mutated_during_run": [],
+            "log_path": str(log_path),
+            "total_bytes": 0,
+            "truncated": False,
+            "excerpt": "",
+            "snapshot": None,
+            "restored_after": None,
         }
-    elif norm_covers:
-        existing_covers = set(checks_map[check_id].get("covers", []))
-        checks_map[check_id]["covers"] = sorted(existing_covers | set(norm_covers))
+        atomic_write_json(run_path, placeholder)
+        runs_list = state["runs"]
+        assert isinstance(runs_list, list)
+        runs_list.append(
+            {
+                "seq": seq,
+                "id": check_id,
+                "stage": stage,
+                "name": name,
+                "kind": "exec",
+                "file": run_rel,
+                "has_snapshot": False,
+            }
+        )
+        save_task(task_dir, state)
 
-    slug = f"{seq:04d}-{stage}-{check_id}" + (f"-{name}" if name else "")
-    run_rel = f"runs/{slug}.json"
-    log_rel = f"runs/{slug}.log"
-    run_path = task_dir / run_rel
-    log_path = task_dir / log_rel
-
-    # Persist an interrupted placeholder BEFORE execution so a hard crash
-    # can never silently fall back to an earlier passing attempt.
-    placeholder: dict[str, object] = {
-        "seq": seq,
-        "id": check_id,
-        "stage": stage,
-        "name": name,
-        "kind": "exec",
-        "repo": str(repo_res),
-        "git_head": git_head(repo_res),
-        "argv": list(argv),
-        "covers": norm_covers or list(checks_map[check_id].get("covers", [])),
-        "timeout": timeout,
-        "started_at": now_iso(),
-        "finished_at": None,
-        "status": "interrupted",
-        "exit_code": None,
-        "signal": None,
-        "error": "Execution did not finish",
-        "duration_ms": 0,
-        "cpu_ms": None,
-        "peak_rss_kb": None,
-        "expected": expected,
-        "match": match_pattern,
-        "match_ok": None,
-        "expected_met": False if expected is not None else None,
-        "before": {"sources": before_sources, "checks": before_checks},
-        "after": None,
-        "inputs_stable": False,
-        "mutated_during_run": [],
-        "log_path": str(log_path),
-        "total_bytes": 0,
-        "truncated": False,
-        "excerpt": "",
-        "snapshot": None,
-        "restored_after": None,
-    }
-    atomic_write_json(run_path, placeholder)
-    index_entry: dict[str, object] = {
-        "seq": seq,
-        "id": check_id,
-        "stage": stage,
-        "name": name,
-        "kind": "exec",
-        "file": run_rel,
-        "has_snapshot": False,
-    }
-    runs_list = state["runs"]
-    assert isinstance(runs_list, list)
-    runs_list.append(index_entry)
-    save_task(task_dir, state)
-
+    # Phase B (unlocked): execute child process so parallel swarm workers run concurrently.
     restored_info: dict[str, object] | None = None
     try:
         result = exec_bounded(argv, repo_res, timeout, max_bytes)
@@ -717,19 +745,24 @@ def run_single_check(
         captured,
     )
 
-    snapshot_rel: str | None = None
-    if (
-        stage in ("candidate", "refined")
-        and result["status"] == "completed"
-        and result["exit_code"] == 0
-        and inputs_stable
-        and norm_sources
+    should_snapshot = (
+        inputs_stable
+        and bool(norm_sources)
         and not restore_after
-    ):
+        and (
+            stage == "baseline"
+            or (
+                stage in ("candidate", "refined")
+                and result["status"] == "completed"
+                and result["exit_code"] == 0
+            )
+        )
+    )
+    snapshot_rel: str | None = None
+    if should_snapshot:
         snap_rel = f"snapshots/{slug}"
         save_snapshot(task_dir, snap_rel, repo_res, norm_sources)
         snapshot_rel = snap_rel
-        index_entry["has_snapshot"] = True
 
     record = {
         **placeholder,
@@ -753,7 +786,17 @@ def run_single_check(
         "restored_after": restored_info,
     }
     atomic_write_json(run_path, record)
-    save_task(task_dir, state)
+
+    # Phase C (locked, <5ms): update snapshot flag in task.json if snapshot was saved.
+    if snapshot_rel is not None:
+        with task_lock(task_dir):
+            fresh_state = load_task(task_dir)
+            for item in fresh_state["runs"]:
+                if item.get("seq") == seq:
+                    item["has_snapshot"] = True
+                    break
+            save_task(task_dir, fresh_state)
+
     return record
 
 
@@ -778,74 +821,71 @@ def cmd_run(args: argparse.Namespace) -> dict[str, object]:
 
     with task_lock(task_dir):
         state = load_task(task_dir)
-        checks_map = state["checks"]
-        assert isinstance(checks_map, dict)
+        checks_map = dict(state["checks"]) if isinstance(state.get("checks"), dict) else {}
 
-        if args.all:
-            if not checks_map:
-                raise DeliverError("No checks registered in this task yet; run with --id first")
-            if raw_argv or args.source or args.check:
-                raise DeliverError("--all replays registered check definitions; omit --source, --check, and command")
-            results = []
-            for cid in sorted(checks_map):
-                spec = checks_map[cid]
-                repo_path = Path(args.repo).expanduser() if args.repo else Path(spec["repo"])
-                rec = run_single_check(
-                    task_dir,
-                    state,
-                    check_id=cid,
-                    stage=stage,
-                    name=name,
-                    repo=repo_path,
-                    argv=list(spec["argv"]),
-                    sources=list(spec["sources"]),
-                    checks=list(spec["checks"]),
-                    covers=list(args.covers or spec.get("covers", [])),
-                    timeout=args.timeout if args.timeout is not None else float(spec.get("timeout", DEFAULT_TIMEOUT)),
-                    max_bytes=args.max_bytes,
-                    expected=args.expect,
-                    match_pattern=args.match,
-                    restore_after=args.restore_after,
-                    restore_from=args.restore_from,
-                )
-                results.append(rec)
-            return {"task": str(task_dir.resolve()), "stage": stage, "runs": results}
+    if args.all:
+        if not checks_map:
+            raise DeliverError("No checks registered in this task yet; run with --id first")
+        if raw_argv or args.source or args.check:
+            raise DeliverError("--all replays registered check definitions; omit --source, --check, and command")
+        results = []
+        for cid in sorted(checks_map):
+            spec = checks_map[cid]
+            repo_path = Path(args.repo).expanduser() if args.repo else Path(spec["repo"])
+            rec = run_single_check(
+                task_dir,
+                check_id=cid,
+                stage=stage,
+                name=name,
+                repo=repo_path,
+                argv=list(spec["argv"]),
+                sources=list(spec["sources"]),
+                checks=list(spec["checks"]),
+                covers=list(args.covers or spec.get("covers", [])),
+                timeout=args.timeout if args.timeout is not None else float(spec.get("timeout", DEFAULT_TIMEOUT)),
+                max_bytes=args.max_bytes,
+                expected=args.expect,
+                match_pattern=args.match,
+                restore_after=args.restore_after,
+                restore_from=args.restore_from,
+            )
+            results.append(rec)
+        return {"task": str(task_dir.resolve()), "stage": stage, "runs": results}
 
-        check_id = validate_token(args.id, "id")
-        cached = checks_map.get(check_id, {})
-        repo_path = (
-            Path(args.repo).expanduser()
-            if args.repo
-            else Path(cached["repo"])
-            if "repo" in cached
-            else Path.cwd()
-        )
-        argv = raw_argv if raw_argv else list(cached.get("argv", []))
-        if not argv:
-            raise DeliverError(f"No command provided for check '{check_id}' (pass after '--')")
-        sources = list(args.source) if args.source is not None else list(cached.get("sources", []))
-        checks = list(args.check) if args.check is not None else list(cached.get("checks", []))
-        covers = list(args.covers) if args.covers is not None else list(cached.get("covers", []))
-        timeout = args.timeout if args.timeout is not None else float(cached.get("timeout", DEFAULT_TIMEOUT))
+    check_id = validate_token(args.id, "id")
+    cached = checks_map.get(check_id, {})
+    repo_path = (
+        Path(args.repo).expanduser()
+        if args.repo
+        else Path(cached["repo"])
+        if "repo" in cached
+        else Path.cwd()
+    )
+    argv = raw_argv if raw_argv else list(cached.get("argv", []))
+    if not argv:
+        raise DeliverError(f"No command provided for check '{check_id}' (pass after '--')")
+    sources = list(args.source) if args.source is not None else list(cached.get("sources", []))
+    checks = list(args.check) if args.check is not None else list(cached.get("checks", []))
+    covers = list(args.covers) if args.covers is not None else list(cached.get("covers", []))
+    timeout = args.timeout if args.timeout is not None else float(cached.get("timeout", DEFAULT_TIMEOUT))
 
-        return run_single_check(
-            task_dir,
-            state,
-            check_id=check_id,
-            stage=stage,
-            name=name,
-            repo=repo_path,
-            argv=argv,
-            sources=sources,
-            checks=checks,
-            covers=covers,
-            timeout=timeout,
-            max_bytes=args.max_bytes,
-            expected=args.expect,
-            match_pattern=args.match,
-            restore_after=args.restore_after,
-            restore_from=args.restore_from,
-        )
+    return run_single_check(
+        task_dir,
+        check_id=check_id,
+        stage=stage,
+        name=name,
+        repo=repo_path,
+        argv=argv,
+        sources=sources,
+        checks=checks,
+        covers=covers,
+        timeout=timeout,
+        max_bytes=args.max_bytes,
+        expected=args.expect,
+        match_pattern=args.match,
+        restore_after=args.restore_after,
+        restore_from=args.restore_from,
+    )
 
 
 def cmd_restore(args: argparse.Namespace) -> dict[str, object]:
@@ -1107,6 +1147,7 @@ def cmd_compare(args: argparse.Namespace) -> dict[str, object]:
                 str(to_rec["snapshot"]),
                 str(from_rec["stage"]),
                 str(to_rec["stage"]),
+                include_diff=not args.no_diff,
             )
 
     covers = sorted(set(from_rec.get("covers", [])) | set(to_rec.get("covers", [])))
@@ -1180,7 +1221,10 @@ def cmd_status(args: argparse.Namespace) -> dict[str, object]:
         if rec["stage"] == "probe":
             bucket["probes"].append(summary)
         else:
-            bucket["latest_by_stage"][str(rec["stage"])] = summary
+            stage_key = str(rec["stage"])
+            bucket["latest_by_stage"][stage_key] = summary
+            if rec.get("name"):
+                bucket["latest_by_stage"][f"{stage_key}:{rec['name']}"] = summary
 
     criteria: dict[str, list[str]] = {}
     for cid, info in by_id.items():
@@ -1193,6 +1237,176 @@ def cmd_status(args: argparse.Namespace) -> dict[str, object]:
         "criteria": {k: sorted(v) for k, v in sorted(criteria.items())},
         "checks": [by_id[k] for k in sorted(by_id)],
     }
+
+
+def cmd_rank(args: argparse.Namespace) -> dict[str, object]:
+    """Mechanically filter and summarize named swarm candidates for (blind) judging."""
+    task_dir = Path(args.task).expanduser()
+    check_id = validate_token(args.id, "id")
+    stage = validate_token(args.stage, "stage")
+    baseline_spec = args.baseline
+    state = load_task(task_dir)
+
+    baseline_entry = find_latest_entry(state, check_id, baseline_spec) if baseline_spec else None
+    baseline_rec = load_run_record(task_dir, baseline_entry) if baseline_entry else None
+
+    runs_list = state["runs"]
+    assert isinstance(runs_list, list)
+    latest_by_name: dict[str, dict[str, object]] = {}
+    for entry in runs_list:
+        if entry.get("id") != check_id or entry.get("stage") != stage:
+            continue
+        if entry.get("kind") != "exec":
+            continue
+        wname = entry.get("name")
+        if not wname:
+            continue
+        latest_by_name[str(wname)] = entry
+
+    if not latest_by_name:
+        raise DeliverError(f"No named runs found for check '{check_id}' stage '{stage}'")
+
+    raw_rows: list[tuple[str, str, dict[str, object]]] = []
+    for wname, entry in latest_by_name.items():
+        rec = load_run_record(task_dir, entry)
+        # Deterministic blind sort key based on content hash + seq (hides worker naming order).
+        src_digest_blob = json.dumps(rec.get("before", {}).get("sources", {}), sort_keys=True).encode("utf-8")
+        sort_hash = hashlib.sha256(src_digest_blob + f":{rec['seq']}".encode("utf-8")).hexdigest()
+        raw_rows.append((sort_hash, wname, rec))
+
+    if args.blind:
+        raw_rows.sort(key=lambda item: item[0])
+    else:
+        raw_rows.sort(key=lambda item: item[1])
+
+    blind_map: dict[str, dict[str, object]] = {}
+    evaluated: list[dict[str, object]] = []
+    blind_diffs_dir: Path | None = None
+    wrote_blind_diffs = False
+    if args.blind:
+        blind_diffs_dir = task_dir / "blind-diffs" / check_id
+        if blind_diffs_dir.is_dir():
+            for stale in blind_diffs_dir.glob("C*.diff"):
+                stale.unlink(missing_ok=True)
+
+    for idx, (_, wname, rec) in enumerate(raw_rows, start=1):
+        label = f"C{idx}" if args.blind else wname
+        stage_ref = f"{stage}:{wname}"
+        blind_map[label] = {
+            "name": wname,
+            "stage_ref": stage_ref,
+            "seq": rec["seq"],
+            "repo": rec.get("repo"),
+            "snapshot": rec.get("snapshot"),
+        }
+
+        disqualifiers: list[str] = []
+        if rec.get("status") != "completed":
+            disqualifiers.append(f"status={rec.get('status')}")
+        elif rec.get("exit_code") != 0:
+            disqualifiers.append(f"exit_code={rec.get('exit_code')}")
+        if not rec.get("inputs_stable"):
+            disqualifiers.append("unstable_inputs")
+
+        resource_delta: dict[str, object] | None = None
+        leads: dict[str, object] | None = None
+
+        if baseline_rec is not None and baseline_rec.get("kind") == "exec":
+            if int(rec["seq"]) <= int(baseline_rec["seq"]):
+                disqualifiers.append(f"predates_baseline(seq {rec['seq']} <= {baseline_rec['seq']})")
+            if rec.get("argv") != baseline_rec.get("argv"):
+                disqualifiers.append("argv_changed")
+            b_before = baseline_rec["before"]
+            c_before = rec["before"]
+            assert isinstance(b_before, dict) and isinstance(c_before, dict)
+            if set(b_before["checks"]) != set(c_before["checks"]) or b_before["checks"] != c_before["checks"]:
+                changed = sorted(
+                    k
+                    for k in set(b_before["checks"]) | set(c_before["checks"])
+                    if b_before["checks"].get(k) != c_before["checks"].get(k)
+                )
+                disqualifiers.append("check_modified:" + ",".join(changed))
+            if set(b_before["sources"]) != set(c_before["sources"]):
+                disqualifiers.append("source_scope_changed")
+            elif b_before["sources"] == c_before["sources"]:
+                disqualifiers.append("source_unchanged")
+
+            def delta_key(key: str) -> int | None:
+                a, b = baseline_rec.get(key), rec.get(key)
+                return (int(b) - int(a)) if isinstance(a, int) and isinstance(b, int) else None
+
+            resource_delta = {
+                "duration_ms_delta": delta_key("duration_ms"),
+                "cpu_ms_delta": delta_key("cpu_ms"),
+                "peak_rss_kb_delta": delta_key("peak_rss_kb"),
+            }
+            if baseline_rec.get("snapshot") and rec.get("snapshot"):
+                diff_out = (blind_diffs_dir / f"{label}.diff") if blind_diffs_dir is not None else None
+                leads = compute_snapshot_leads(
+                    task_dir,
+                    str(baseline_rec["snapshot"]),
+                    str(rec["snapshot"]),
+                    str(baseline_rec["stage"]),
+                    label,
+                    include_diff=not args.no_diff,
+                    diff_out_path=diff_out,
+                )
+                if diff_out is not None and leads is not None:
+                    wrote_blind_diffs = True
+
+        row: dict[str, object] = {
+            "label": label,
+            "eligible": len(disqualifiers) == 0,
+            "disqualifiers": disqualifiers,
+            "status": rec.get("status"),
+            "exit_code": rec.get("exit_code"),
+            "duration_ms": rec.get("duration_ms"),
+            "cpu_ms": rec.get("cpu_ms"),
+            "peak_rss_kb": rec.get("peak_rss_kb"),
+            "has_snapshot": bool(rec.get("snapshot")),
+        }
+        if not args.blind:
+            row["name"] = wname
+            row["stage_ref"] = stage_ref
+            row["seq"] = rec["seq"]
+            row["repo"] = rec.get("repo")
+            row["log_path"] = rec.get("log_path")
+        if resource_delta is not None:
+            row["resource_delta_vs_baseline"] = resource_delta
+        if leads is not None:
+            row["leads_vs_baseline"] = leads
+        evaluated.append(row)
+
+    # Sort mechanically: eligible first, then lower peak RSS / CPU / net lines for quick scanning.
+    def rank_key(item: dict[str, object]) -> tuple:
+        leads_obj = item.get("leads_vs_baseline") or {}
+        assert isinstance(leads_obj, dict)
+        return (
+            0 if item["eligible"] else 1,
+            item["peak_rss_kb"] if isinstance(item["peak_rss_kb"], int) else 10**12,
+            item["cpu_ms"] if isinstance(item["cpu_ms"], int) else 10**12,
+            leads_obj.get("net_lines", 10**9),
+            str(item["label"]),
+        )
+
+    evaluated.sort(key=rank_key)
+
+    result: dict[str, object] = {
+        "id": check_id,
+        "stage": stage,
+        "baseline": baseline_spec if baseline_rec is not None else None,
+        "blind": bool(args.blind),
+        "eligible_count": sum(1 for r in evaluated if r["eligible"]),
+        "total_candidates": len(evaluated),
+        "candidates": evaluated,
+    }
+    if args.blind:
+        map_path = task_dir / f"blind-map-{check_id}.json"
+        atomic_write_json(map_path, blind_map)
+        result["blind_map_path"] = str(map_path)
+        if wrote_blind_diffs and blind_diffs_dir is not None:
+            result["blind_diffs_dir"] = str(blind_diffs_dir)
+    return result
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1223,6 +1437,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_p.add_argument("--id", required=True, help="check identifier")
     cmp_p.add_argument("--from", dest="from_stage", required=True, help="source stage (or stage:name)")
     cmp_p.add_argument("--to", dest="to_stage", required=True, help="target stage (or stage:name)")
+    cmp_p.add_argument("--no-diff", action="store_true", help="omit inline unified_diff from JSON output")
 
     res_p = sub.add_parser("restore", help="restore snapshotted --source files without touching Git")
     res_p.add_argument("--task", required=True, help="private task directory")
@@ -1242,6 +1457,14 @@ def build_parser() -> argparse.ArgumentParser:
     st_p = sub.add_parser("status", help="summarize recorded checks, stages, probes, and criteria")
     st_p.add_argument("--task", required=True, help="private task directory")
 
+    rk_p = sub.add_parser("rank", help="filter and compare named swarm candidates for (blind) judging")
+    rk_p.add_argument("--task", required=True, help="private task directory")
+    rk_p.add_argument("--id", required=True, help="check identifier")
+    rk_p.add_argument("--stage", default="candidate", help="candidate stage label (default candidate)")
+    rk_p.add_argument("--baseline", default="baseline", help="baseline stage to verify check immutability against")
+    rk_p.add_argument("--blind", action="store_true", help="anonymize candidate labels (C1..CN), write blind-map JSON and full blind-diffs/")
+    rk_p.add_argument("--no-diff", action="store_true", help="omit inline unified_diff from JSON output (full blind-diffs/ files are still written with --blind)")
+
     return parser
 
 
@@ -1254,6 +1477,7 @@ def main(argv: list[str] | None = None) -> int:
         "restore": cmd_restore,
         "record": cmd_record,
         "status": cmd_status,
+        "rank": cmd_rank,
     }
     try:
         output = handlers[args.subcommand](args)

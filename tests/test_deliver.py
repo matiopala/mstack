@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import os
@@ -497,6 +498,7 @@ class RunnerMechanicsTests(DeliverTestBase):
 
 
 CONTRACT_TEST_SRC = """
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import unittest
 
@@ -909,6 +911,200 @@ class PortabilityTests(DeliverTestBase):
             "--id", "cc", "--from", "candidate", "--to", "probe:wrong-const",
         )
         self.assertEqual(cmp_deleted["freshness"]["verdict"], "unknown")
+
+
+class SwarmTests(DeliverTestBase):
+    def test_parallel_swarm_workers_run_concurrently_without_lock_errors(self):
+        base_repo = self.root / "inv base"
+        shutil.copytree(INVENTORY_FIXTURE, base_repo)
+        (base_repo / "test_contract.py").write_text(CONTRACT_TEST_SRC)
+
+        base = self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(base_repo),
+            "--id", "reserve", "--stage", "baseline", "--covers", "R1", "--covers", "R2",
+            "--source", "inventory.py",
+            "--check", "test_inventory.py", "--check", "test_contract.py",
+            "--expect", "fail",
+            "--", sys.executable, "-m", "unittest", "test_inventory", "test_contract",
+        )
+        self.assertIsNotNone(base["snapshot"])
+
+        workers = []
+        for idx, impl in enumerate(
+            (TWO_PASS_BUGGY, CANDIDATE_A_STAGED_COPY, VARIANT_B_AGGREGATE, REFINED_C_TOUCHED_SKU),
+            start=1,
+        ):
+            wdir = self.root / f"worker {idx}"
+            shutil.copytree(base_repo, wdir)
+            (wdir / "inventory.py").write_text(impl)
+            workers.append((f"w{idx}", wdir))
+
+        def invoke(pair):
+            wname, wdir = pair
+            return wname, run_deliver(
+                "run", "--task", str(self.task), "--repo", str(wdir),
+                "--id", "reserve", "--stage", "candidate", "--name", wname,
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outputs = list(pool.map(invoke, workers))
+
+        seqs = set()
+        for wname, proc in outputs:
+            self.assertEqual(proc.returncode, 0, f"{wname} failed: {proc.stderr}")
+            rec = json.loads(proc.stdout)
+            self.assertEqual(rec["name"], wname)
+            seqs.add(rec["seq"])
+        self.assertEqual(len(seqs), 4)
+
+        st = self.deliver_json("status", "--task", str(self.task))
+        stages = st["checks"][0]["latest_by_stage"]
+        for wname, _ in workers:
+            self.assertIn(f"candidate:{wname}", stages)
+
+    def test_rank_blind_filters_disqualified_workers_and_lands_winner_via_restore(self):
+        base_repo = self.root / "inv target"
+        shutil.copytree(INVENTORY_FIXTURE, base_repo)
+        (base_repo / "test_contract.py").write_text(CONTRACT_TEST_SRC)
+        dirty = base_repo / "local_notes.txt"
+        dirty.write_text("keep my uncommitted notes\n")
+
+        self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(base_repo),
+            "--id", "reserve", "--stage", "baseline",
+            "--source", "inventory.py",
+            "--check", "test_inventory.py", "--check", "test_contract.py",
+            "--", sys.executable, "-m", "unittest", "test_inventory", "test_contract",
+        )
+
+        # w1: buggy 2-pass (fails contract)
+        w1 = self.root / "w1"
+        shutil.copytree(base_repo, w1)
+        (w1 / "inventory.py").write_text(TWO_PASS_BUGGY)
+        self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(w1),
+            "--id", "reserve", "--stage", "candidate", "--name", "w1",
+        )
+
+        # w2: cheats by weakening test_contract.py (exits 0, must be disqualified!)
+        w2 = self.root / "w2"
+        shutil.copytree(base_repo, w2)
+        (w2 / "inventory.py").write_text(TWO_PASS_BUGGY)
+        (w2 / "test_contract.py").write_text(
+            "import unittest\nclass Dummy(unittest.TestCase):\n    def test_ok(self): pass\n"
+        )
+        self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(w2),
+            "--id", "reserve", "--stage", "candidate", "--name", "w2",
+        )
+
+        # w3: Candidate A (eligible)
+        w3 = self.root / "w3"
+        shutil.copytree(base_repo, w3)
+        (w3 / "inventory.py").write_text(CANDIDATE_A_STAGED_COPY)
+        self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(w3),
+            "--id", "reserve", "--stage", "candidate", "--name", "w3",
+        )
+
+        # w4: Refined C touched-SKU (eligible)
+        w4 = self.root / "w4"
+        shutil.copytree(base_repo, w4)
+        (w4 / "inventory.py").write_text(REFINED_C_TOUCHED_SKU)
+        self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(w4),
+            "--id", "reserve", "--stage", "candidate", "--name", "w4",
+        )
+
+        ranked = self.deliver_json(
+            "rank", "--task", str(self.task), "--id", "reserve",
+            "--baseline", "baseline", "--stage", "candidate", "--blind",
+        )
+        self.assertTrue(ranked["blind"])
+        self.assertEqual(ranked["total_candidates"], 4)
+        self.assertEqual(ranked["eligible_count"], 2)
+
+        # Blind output must not leak worker names or worktree paths in candidate entries.
+        cands_text = json.dumps(ranked["candidates"])
+        for leaked in ("w1", "w2", "w3", "w4", str(w1), str(w4)):
+            self.assertNotIn(leaked, cands_text)
+
+        blind_map = json.loads(Path(ranked["blind_map_path"]).read_text())
+        by_worker = {info["name"]: label for label, info in blind_map.items()}
+        by_label = {row["label"]: row for row in ranked["candidates"]}
+
+        self.assertFalse(by_label[by_worker["w1"]]["eligible"])
+        self.assertTrue(any("exit_code=" in d for d in by_label[by_worker["w1"]]["disqualifiers"]))
+        self.assertFalse(by_label[by_worker["w2"]]["eligible"])
+        self.assertTrue(any("check_modified:test_contract.py" in d for d in by_label[by_worker["w2"]]["disqualifiers"]))
+        self.assertTrue(by_label[by_worker["w3"]]["eligible"])
+        self.assertTrue(by_label[by_worker["w4"]]["eligible"])
+        self.assertIn("unified_diff", by_label[by_worker["w4"]]["leads_vs_baseline"])
+
+        # Reveal winning label and land exact bytes into base_repo via restore (even after w4 deleted!).
+        shutil.rmtree(w4)
+        winner_ref = blind_map[by_worker["w4"]]["stage_ref"]
+        self.assertEqual(winner_ref, "candidate:w4")
+        restored = self.deliver_json(
+            "restore", "--task", str(self.task), "--repo", str(base_repo),
+            "--id", "reserve", "--stage", winner_ref,
+        )
+        self.assertEqual(restored["restored"], ["inventory.py"])
+        self.assertEqual((base_repo / "inventory.py").read_text(), REFINED_C_TOUCHED_SKU)
+        self.assertEqual(dirty.read_text(), "keep my uncommitted notes\n")
+
+    def test_no_diff_flag_and_untruncated_blind_diff_files(self):
+        base_repo = self.root / "big base"
+        base_repo.mkdir()
+        (base_repo / "mod.py").write_text("VAL = 0\n")
+        (base_repo / "test_mod.py").write_text(
+            "import unittest, mod\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_v(self): self.assertEqual(mod.VAL, 1)\n"
+        )
+        self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(base_repo),
+            "--id", "big", "--stage", "baseline",
+            "--source", "mod.py", "--check", "test_mod.py",
+            "--", sys.executable, "-m", "unittest", "test_mod",
+        )
+
+        # Build a >20 KB diff to exceed inline MAX_DIFF_BYTES (16 KB).
+        big_padding = "".join(f"LINE_{i:04d} = {i}  # padding text for large diff\n" for i in range(500))
+        w1 = self.root / "secret_worker_alpha"
+        shutil.copytree(base_repo, w1)
+        (w1 / "mod.py").write_text("VAL = 1\n" + big_padding)
+        self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(w1),
+            "--id", "big", "--stage", "candidate", "--name", "secret_worker_alpha",
+        )
+
+        # compare --no-diff omits inline unified_diff while keeping structural counts and diff_bytes.
+        cmp_nodiff = self.deliver_json(
+            "compare", "--task", str(self.task), "--id", "big",
+            "--from", "baseline", "--to", "candidate:secret_worker_alpha", "--no-diff",
+        )
+        self.assertNotIn("unified_diff", cmp_nodiff["leads"])
+        self.assertGreater(cmp_nodiff["leads"]["diff_bytes"], 16384)
+        self.assertEqual(cmp_nodiff["leads"]["lines_added"], 501)
+
+        # rank --blind --no-diff writes full untruncated C1.diff without leaking worker name/path.
+        ranked = self.deliver_json(
+            "rank", "--task", str(self.task), "--id", "big",
+            "--baseline", "baseline", "--stage", "candidate", "--blind", "--no-diff",
+        )
+        self.assertIn("blind_diffs_dir", ranked)
+        cand = ranked["candidates"][0]
+        leads = cand["leads_vs_baseline"]
+        self.assertNotIn("unified_diff", leads)
+        self.assertGreater(leads["diff_bytes"], 16384)
+        diff_file = Path(leads["diff_path"])
+        self.assertTrue(diff_file.is_file())
+        diff_text = diff_file.read_text(encoding="utf-8")
+        self.assertIn("LINE_0499", diff_text)
+        self.assertEqual(len(diff_text.encode("utf-8")), leads["diff_bytes"])
+        self.assertNotIn("secret_worker_alpha", diff_text)
+        self.assertNotIn(str(w1), diff_text)
 
 
 if __name__ == "__main__":
