@@ -63,6 +63,9 @@ fi
 # Include each workflow's complete companion set, including indirect dependencies.
 for skill_name in $selected_skills; do
   case "$skill_name" in
+    beautify)
+      companion_skills="uncomment"
+      ;;
     deep-plan)
       companion_skills="plan adr design-verification"
       ;;
@@ -70,7 +73,7 @@ for skill_name in $selected_skills; do
       companion_skills="adr grill-me research design-verification plan implement design-review blast-radius code-review"
       ;;
     ship)
-      companion_skills="adr grill-me research design-verification plan design-review blast-radius code-review correct uncomment"
+      companion_skills="adr grill-me research design-verification plan design-review blast-radius code-review correct beautify uncomment"
       ;;
     implement)
       companion_skills="adr code-review"

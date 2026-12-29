@@ -24,16 +24,6 @@ Evaluate structural performance before polishing names so algorithmic fixes happ
 3. **Measure when scale matters:** run a cheap $N$ vs $10N$ scaling probe through `deliver.py` and compare relative `duration_ms`, `cpu_ms`, and `peak_rss_kb` (`compare` → `resource_delta`).
 4. **Guardrail:** measure before optimizing—never trade away clarity for constant-factor micro-optimizations unless a concrete latency/memory target or benchmark justifies it.
 
-## Part 2 — Beautify exercises (Step 6 · Beck + Ousterhout)
+## Part 2 — Beautify pass (Step 6)
 
-Start from the checkpointed working candidate. **A no-op is a good result**—stop after the single strongest improvement unless another material maintenance problem remains. Avoid creating helpers purely to lower nesting, hiding complexity in another module, or rewriting unrelated code.
-
-1. **Deep modules & information hiding:** Write a normal caller using only the public contract and compare with an alternative. Does the caller no longer need internal order, policy, or representation knowledge?
-2. **Locality of change:** Pick one plausible adjacent requirement and trace it. Does a single owner change the policy while other callers keep working?
-3. **Clarity & naming:** Read the main path without author notes and predict a tricky case. Do domain names and control flow support the right prediction?
-4. **Conceptual consistency:** Compare how the same rule is represented across entry points so a reader learns the concept once.
-5. **Useful abstraction:** Inline or remove a suspected forwarding layer in isolation. Is there less indirection without duplicating decisions?
-6. **Explicit constraints:** Find one invalid state or ordering rule callers must remember. Can a type, API shape, or boundary check rule it out—or is the constraint clearly explained?
-7. **Comments:** Remove prose that merely echoes code (`uncomment`). Preserve rationale, units, guarantees, and necessary exceptions.
-
-Before declaring equivalence on a cleaner rewrite, check subtle observable edge cases (such as error ordering, object identity, or empty/zero inputs). When a tradeoff changes an unspecified detail, surface it to the human or preserve existing behavior. End by showing the human one short snippet or before/after caller worth reading.
+Step 6 delegates to the standalone [beautify](../../beautify/SKILL.md) skill, which owns the seven Beck + Ousterhout lenses, equivalence edge-case checks, rollback rule, and before/after highlight format. Inside `ship`, verify the refinement with `deliver.py run --stage refined --all`, compare with `deliver.py compare --from candidate --to refined`, and revert via `deliver.py restore --stage candidate` if the reader does not clearly benefit.

@@ -15,6 +15,7 @@ supports Codex, Pi, Claude Code, and Google Antigravity.
 | Skill | What I use it for |
 | --- | --- |
 | [`adr`](skills/adr/SKILL.md) | Keep track of important decisions, their reasoning, and later changes. |
+| [`beautify`](skills/beautify/SKILL.md) | Run a dedicated clarity and modularity pass on working code without changing behavior. |
 | [`blast-radius`](skills/blast-radius/SKILL.md) | Check what a change could break elsewhere, with concrete evidence and a plain-language explanation. |
 | [`bro`](skills/bro/SKILL.md) | Get a simpler version of the previous answer. |
 | [`catch-up`](skills/catch-up/SKILL.md) | Catch up on progress and pending decisions, with enough context to act. |
@@ -241,8 +242,9 @@ Installing `deliver` includes `grill-me`, `research`, `design-verification`,
 `plan`, and `implement`.
 It also includes `design-review`, `blast-radius`, and `code-review`.
 Installing `ship` includes `grill-me`, `research`, `design-verification`,
-`plan`, `design-review`, `blast-radius`, `code-review`, `adr`, `correct`, and `uncomment`
-(leaving `deliver` and `implement` untouched).
+`plan`, `design-review`, `blast-radius`, `code-review`, `adr`, `correct`,
+`beautify`, and `uncomment` (leaving `deliver` and `implement` untouched).
+Installing `beautify` includes `uncomment`.
 Installing `implement` includes `code-review`.
 Installing `deep-plan` includes `plan`, `design-verification`, and `adr`.
 Installing `plan`, `tech-spec`, or `decompose` includes `design-verification`.

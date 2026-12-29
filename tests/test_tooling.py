@@ -54,6 +54,7 @@ class InstallerTests(unittest.TestCase):
             ("deliver", "grill-me"), ("implement", "code-review"),
             ("deliver", "design-verification"), ("plan", "design-verification"),
             ("tech-spec", "design-verification"), ("decompose", "design-verification"),
+            ("beautify", "uncomment"), ("ship", "beautify"),
         ):
             with self.subTest(skill=skill):
                 self.agents = self.root / skill / dependency / "agents"
@@ -166,13 +167,14 @@ class InstallerTests(unittest.TestCase):
 
     def test_workflow_dependencies_are_installed_for_selected_harness(self):
         workflows = {
+            "beautify": {"beautify", "uncomment"},
             "deep-plan": {"deep-plan", "plan", "adr", "design-verification"},
             "deliver": {"deliver", "grill-me", "research", "plan", "implement",
                         "design-review", "blast-radius", "code-review", "adr",
                         "design-verification"},
             "ship": {"ship", "grill-me", "research", "plan", "design-review",
                      "blast-radius", "code-review", "adr", "design-verification",
-                     "correct", "uncomment"},
+                     "correct", "beautify", "uncomment"},
             "implement": {"implement", "code-review", "adr"},
             "research": {"research", "adr"},
             "plan": {"plan", "adr", "design-verification"},
@@ -250,7 +252,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = {"ship", "grill-me", "research", "plan", "design-review",
                     "blast-radius", "code-review", "adr", "design-verification",
-                    "correct", "uncomment"}
+                    "correct", "beautify", "uncomment"}
         self.assert_links(self.agents, expected)
         self.assert_links(self.claude, expected)
         self.assert_links(self.antigravity, expected)
