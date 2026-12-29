@@ -457,6 +457,44 @@ class RunnerMechanicsTests(DeliverTestBase):
         self.assertEqual(by_id["c3"]["latest_by_stage"]["candidate"]["status"], "skipped")
         self.assertEqual(by_id["c3"]["latest_by_stage"]["candidate"]["reason"], "staging receiver offline")
 
+    def test_records_cpu_and_peak_rss_and_compares_resource_delta(self):
+        # Candidate allocates ~24 MiB eagerly; refined processes in O(1) memory.
+        (self.repo / "work.py").write_text(
+            "def run():\n"
+            "    buf = bytearray(24 * 1024 * 1024)\n"
+            "    for i in range(0, len(buf), 4096):\n"
+            "        buf[i] = 1\n"
+            "    return sum(buf[::4096])\n"
+        )
+        (self.repo / "chk.py").write_text("import work\nassert work.run() == 6144\n")
+
+        cand = self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(self.repo),
+            "--id", "perf", "--stage", "candidate", "--source", "work.py", "--check", "chk.py",
+            "--", sys.executable, "-B", "chk.py",
+        )
+        self.assertIsInstance(cand["cpu_ms"], int)
+        self.assertIsInstance(cand["peak_rss_kb"], int)
+        self.assertGreater(cand["peak_rss_kb"], 10000)
+
+        (self.repo / "work.py").write_text("def run():\n    return 6144\n")
+        ref = self.deliver_json(
+            "run", "--task", str(self.task), "--repo", str(self.repo),
+            "--id", "perf", "--stage", "refined",
+        )
+        self.assertIsInstance(ref["cpu_ms"], int)
+        self.assertIsInstance(ref["peak_rss_kb"], int)
+        self.assertLess(ref["peak_rss_kb"], cand["peak_rss_kb"])
+
+        cmp_res = self.deliver_json(
+            "compare", "--task", str(self.task), "--repo", str(self.repo),
+            "--id", "perf", "--from", "candidate", "--to", "refined",
+        )
+        delta = cmp_res["resource_delta"]
+        self.assertIsInstance(delta["duration_ms_delta"], int)
+        self.assertIsInstance(delta["cpu_ms_delta"], int)
+        self.assertLess(delta["peak_rss_kb_delta"], -5000)
+
 
 CONTRACT_TEST_SRC = """
 import itertools

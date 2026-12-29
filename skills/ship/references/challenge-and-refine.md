@@ -15,6 +15,15 @@ Load this reference only on non-trivial changes. Do not treat every row as a man
 
 Keep domain models, generators, and lasting assertions in the target project's normal test suite. Promote confirmed blind spots into lasting regression tests, or use `correct` for recurring repository rules.
 
+## Part 1b — Time & memory complexity check (after correctness, before Beautify)
+
+Evaluate structural performance before polishing names so algorithmic fixes happen once:
+
+1. **Name the real scaling inputs:** distinguish total dataset/catalog size ($|S|$) from per-call request size ($|R|$), payload size, and I/O fan-out.
+2. **Catch asymptotic and resource traps:** nested $O(N^2)$ lookups, copying an entire collection per call (e.g., `dict(stock)` when only touched keys change), N+1 queries or network round-trips, unbounded buffering, or retained references that block GC.
+3. **Measure when scale matters:** run a cheap $N$ vs $10N$ scaling probe through `deliver.py` and compare relative `duration_ms`, `cpu_ms`, and `peak_rss_kb` (`compare` → `resource_delta`).
+4. **Guardrail:** measure before optimizing—never trade away clarity for constant-factor micro-optimizations unless a concrete latency/memory target or benchmark justifies it.
+
 ## Part 2 — Beautify exercises (Step 6 · Beck + Ousterhout)
 
 Start from the checkpointed working candidate. **A no-op is a good result**—stop after the single strongest improvement unless another material maintenance problem remains. Avoid creating helpers purely to lower nesting, hiding complexity in another module, or rewriting unrelated code.

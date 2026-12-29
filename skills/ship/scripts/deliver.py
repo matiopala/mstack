@@ -194,6 +194,36 @@ def kill_process_group(pid: int) -> None:
             pass
 
 
+def wait_with_rusage(pid: int, timeout: float | None) -> tuple[bool, int | None, int | None, int | None]:
+    """Wait for pid via POSIX os.wait4 to capture per-child CPU time and peak RSS.
+
+    Returns (timed_out, returncode, cpu_ms, peak_rss_kb).
+    """
+    deadline = (time.monotonic() + timeout) if timeout is not None else None
+    sleep_s = 0.005
+    while True:
+        flags = 0 if deadline is None else os.WNOHANG
+        waited_pid, status, rusage = os.wait4(pid, flags)
+        if waited_pid == pid:
+            if os.WIFSIGNALED(status):
+                rc = -os.WTERMSIG(status)
+            elif os.WIFEXITED(status):
+                rc = os.WEXITSTATUS(status)
+            else:
+                rc = -1
+            cpu_ms = int(round((rusage.ru_utime + rusage.ru_stime) * 1000))
+            raw_rss = int(rusage.ru_maxrss)
+            # macOS reports ru_maxrss in bytes; Linux reports KiB.
+            peak_rss_kb = int(round(raw_rss / 1024)) if sys.platform == "darwin" else raw_rss
+            return False, rc, cpu_ms, peak_rss_kb
+        assert deadline is not None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True, None, None, None
+        time.sleep(min(sleep_s, remaining))
+        sleep_s = min(sleep_s * 1.5, 0.025)
+
+
 def exec_bounded(argv: list[str], cwd: Path, timeout: float, max_bytes: int) -> dict[str, object]:
     if not argv:
         raise DeliverError("Command argv cannot be empty")
@@ -218,6 +248,8 @@ def exec_bounded(argv: list[str], cwd: Path, timeout: float, max_bytes: int) -> 
             "signal": None,
             "error": f"{type(err).__name__}: {err}",
             "duration_ms": int((time.monotonic() - started) * 1000),
+            "cpu_ms": None,
+            "peak_rss_kb": None,
             "captured": b"",
             "total_bytes": 0,
             "truncated": False,
@@ -256,15 +288,19 @@ def exec_bounded(argv: list[str], cwd: Path, timeout: float, max_bytes: int) -> 
     deadline = started + timeout
     timed_out = False
     interrupted = False
+    rc: int | None = None
+    cpu_ms: int | None = None
+    peak_rss_kb: int | None = None
 
     try:
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        timed_out, rc, cpu_ms, peak_rss_kb = wait_with_rusage(proc.pid, timeout)
+        if timed_out:
             kill_process_group(proc.pid)
-            proc.wait()
-        if not timed_out:
+            _, rc, cpu_ms, peak_rss_kb = wait_with_rusage(proc.pid, None)
+            proc.returncode = rc if rc is not None else -signal.SIGKILL
+            reader.join(timeout=2.0)
+        else:
+            proc.returncode = rc if rc is not None else 0
             # Wait for stdout EOF in case a lingering grandchild kept the pipe open.
             rem = max(0.0, deadline - time.monotonic())
             reader.join(timeout=rem)
@@ -272,12 +308,15 @@ def exec_bounded(argv: list[str], cwd: Path, timeout: float, max_bytes: int) -> 
                 timed_out = True
                 kill_process_group(proc.pid)
                 reader.join(timeout=2.0)
-        else:
-            reader.join(timeout=2.0)
     except KeyboardInterrupt:
         interrupted = True
         kill_process_group(proc.pid)
-        proc.wait()
+        if proc.returncode is None:
+            try:
+                _, rc, cpu_ms, peak_rss_kb = wait_with_rusage(proc.pid, None)
+                proc.returncode = rc if rc is not None else -signal.SIGKILL
+            except ChildProcessError:
+                proc.returncode = -signal.SIGKILL
         reader.join(timeout=2.0)
     finally:
         # Clean up any surviving process group members on abnormal exit or timeout.
@@ -298,7 +337,7 @@ def exec_bounded(argv: list[str], cwd: Path, timeout: float, max_bytes: int) -> 
         status = "timeout"
         exit_code = None
         sig = None
-    elif proc.returncode < 0:
+    elif proc.returncode is not None and proc.returncode < 0:
         status = "signaled"
         exit_code = proc.returncode
         sig = -proc.returncode
@@ -313,6 +352,8 @@ def exec_bounded(argv: list[str], cwd: Path, timeout: float, max_bytes: int) -> 
         "signal": sig,
         "error": str(read_error[0]) if read_error else None,
         "duration_ms": duration_ms,
+        "cpu_ms": cpu_ms,
+        "peak_rss_kb": peak_rss_kb,
         "captured": bytes(captured),
         "total_bytes": total_bytes,
         "truncated": truncated,
@@ -613,6 +654,8 @@ def run_single_check(
         "signal": None,
         "error": "Execution did not finish",
         "duration_ms": 0,
+        "cpu_ms": None,
+        "peak_rss_kb": None,
         "expected": expected,
         "match": match_pattern,
         "match_ok": None,
@@ -696,6 +739,8 @@ def run_single_check(
         "signal": result["signal"],
         "error": result["error"],
         "duration_ms": result["duration_ms"],
+        "cpu_ms": result["cpu_ms"],
+        "peak_rss_kb": result["peak_rss_kb"],
         "match_ok": match_ok,
         "expected_met": expected_met,
         "after": {"sources": after_sources, "checks": after_checks},
@@ -898,6 +943,8 @@ def summarize_attempt(rec: dict[str, object]) -> dict[str, object]:
         "exit_code": rec.get("exit_code"),
         "signal": rec.get("signal"),
         "duration_ms": rec.get("duration_ms"),
+        "cpu_ms": rec.get("cpu_ms"),
+        "peak_rss_kb": rec.get("peak_rss_kb"),
         "truncated": rec.get("truncated"),
         "expected": rec.get("expected"),
         "match_ok": rec.get("match_ok"),
@@ -1063,6 +1110,19 @@ def cmd_compare(args: argparse.Namespace) -> dict[str, object]:
             )
 
     covers = sorted(set(from_rec.get("covers", [])) | set(to_rec.get("covers", [])))
+    resource_delta: dict[str, object] | None = None
+    if from_rec.get("kind") == "exec" and to_rec.get("kind") == "exec":
+        def delta_or_none(key: str) -> int | None:
+            a, b = from_rec.get(key), to_rec.get(key)
+            return (int(b) - int(a)) if isinstance(a, int) and isinstance(b, int) else None
+
+        resource_delta = {
+            "duration_ms_delta": delta_or_none("duration_ms"),
+            "cpu_ms_delta": delta_or_none("cpu_ms"),
+            "peak_rss_kb_delta": delta_or_none("peak_rss_kb"),
+            "note": "relative child-process lead only; includes runtime startup overhead",
+        }
+
     out: dict[str, object] = {
         "id": check_id,
         "covers": covers,
@@ -1072,6 +1132,8 @@ def cmd_compare(args: argparse.Namespace) -> dict[str, object]:
         "comparability": comparability,
         "freshness": freshness,
     }
+    if resource_delta is not None:
+        out["resource_delta"] = resource_delta
     if leads is not None:
         out["leads"] = leads
     return out
