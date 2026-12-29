@@ -54,7 +54,7 @@ class InstallerTests(unittest.TestCase):
             ("deliver", "grill-me"), ("implement", "code-review"),
             ("deliver", "design-verification"), ("plan", "design-verification"),
             ("tech-spec", "design-verification"), ("decompose", "design-verification"),
-            ("beautify", "uncomment"), ("ship", "beautify"),
+            ("beautify", "correct"), ("beautify", "uncomment"), ("ship", "beautify"),
         ):
             with self.subTest(skill=skill):
                 self.agents = self.root / skill / dependency / "agents"
@@ -167,7 +167,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_workflow_dependencies_are_installed_for_selected_harness(self):
         workflows = {
-            "beautify": {"beautify", "uncomment"},
+            "beautify": {"beautify", "correct", "uncomment"},
             "deep-plan": {"deep-plan", "plan", "adr", "design-verification"},
             "deliver": {"deliver", "grill-me", "research", "plan", "implement",
                         "design-review", "blast-radius", "code-review", "adr",

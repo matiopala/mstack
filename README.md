@@ -267,7 +267,7 @@ It also includes `design-review`, `blast-radius`, and `code-review`.
 Installing `ship` includes `grill-me`, `research`, `design-verification`,
 `plan`, `design-review`, `blast-radius`, `code-review`, `adr`, `correct`,
 `beautify`, and `uncomment` (leaving `deliver` and `implement` untouched).
-Installing `beautify` includes `uncomment`.
+Installing `beautify` includes `correct` and `uncomment`.
 Installing `implement` includes `code-review`.
 Installing `deep-plan` includes `plan`, `design-verification`, and `adr`.
 Installing `plan`, `tech-spec`, or `decompose` includes `design-verification`.

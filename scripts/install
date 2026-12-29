@@ -64,7 +64,7 @@ fi
 for skill_name in $selected_skills; do
   case "$skill_name" in
     beautify)
-      companion_skills="uncomment"
+      companion_skills="correct uncomment"
       ;;
     deep-plan)
       companion_skills="plan adr design-verification"
