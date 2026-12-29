@@ -41,6 +41,7 @@ supports Codex, Pi, Claude Code, and Google Antigravity.
 | [`prototype`](skills/prototype/SKILL.md) | Reach a concrete goal through a lightweight working prototype and checks suited to that goal. |
 | [`research`](skills/research/SKILL.md) | Investigate specific software questions and identify constraints, regression risks, and verification options. |
 | [`session-review`](skills/session-review/SKILL.md) | Learn from selected coding sessions and identify evidence-backed workflow improvements. |
+| [`ship`](skills/ship/SKILL.md) | Explicitly invoked delivery workflow separating make-it-work, verification challenges, and a dedicated beautify pass. |
 | [`show-me`](skills/show-me/SKILL.md) | Get a focused visual explanation. |
 | [`tech-spec`](skills/tech-spec/SKILL.md) | Describe how a feature should work technically and how to prove it works. |
 | [`uncomment`](skills/uncomment/SKILL.md) | Remove redundant comments and private docstrings while preserving contracts, rationale, and tool-consumed text. |
@@ -239,6 +240,9 @@ Or pick individual skills:
 Installing `deliver` includes `grill-me`, `research`, `design-verification`,
 `plan`, and `implement`.
 It also includes `design-review`, `blast-radius`, and `code-review`.
+Installing `ship` includes `grill-me`, `research`, `design-verification`,
+`plan`, `design-review`, `blast-radius`, `code-review`, `adr`, `correct`, and `uncomment`
+(leaving `deliver` and `implement` untouched).
 Installing `implement` includes `code-review`.
 Installing `deep-plan` includes `plan`, `design-verification`, and `adr`.
 Installing `plan`, `tech-spec`, or `decompose` includes `design-verification`.

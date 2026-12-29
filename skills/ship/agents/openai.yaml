@@ -1,0 +1,6 @@
+interface:
+  display_name: "Ship"
+  short_description: "Two-pass delivery with verification challenges and beautify pass"
+  default_prompt: "Use $ship to deliver a change with verifiable checks, challenges, and a dedicated beautify pass."
+policy:
+  allow_implicit_invocation: false

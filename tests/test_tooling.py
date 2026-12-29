@@ -170,6 +170,9 @@ class InstallerTests(unittest.TestCase):
             "deliver": {"deliver", "grill-me", "research", "plan", "implement",
                         "design-review", "blast-radius", "code-review", "adr",
                         "design-verification"},
+            "ship": {"ship", "grill-me", "research", "plan", "design-review",
+                     "blast-radius", "code-review", "adr", "design-verification",
+                     "correct", "uncomment"},
             "implement": {"implement", "code-review", "adr"},
             "research": {"research", "adr"},
             "plan": {"plan", "adr", "design-verification"},
@@ -241,6 +244,23 @@ class InstallerTests(unittest.TestCase):
         self.assertIs(codex_policy["policy"]["allow_implicit_invocation"], False)
         self.assertEqual((self.agents / "method/scripts/method.py").resolve(),
                          (self.claude / "method/scripts/method.py").resolve())
+
+    def test_ship_installation_preserves_explicit_invocation_and_shared_runner(self):
+        result = self.install("ship")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = {"ship", "grill-me", "research", "plan", "design-review",
+                    "blast-radius", "code-review", "adr", "design-verification",
+                    "correct", "uncomment"}
+        self.assert_links(self.agents, expected)
+        self.assert_links(self.claude, expected)
+        self.assert_links(self.antigravity, expected)
+        frontmatter = (self.claude / "ship/SKILL.md").read_text().split("---", 2)[1]
+        claude_policy = yaml.safe_load(frontmatter)
+        self.assertIs(claude_policy["disable-model-invocation"], True)
+        codex_policy = yaml.safe_load((self.agents / "ship/agents/openai.yaml").read_text())
+        self.assertIs(codex_policy["policy"]["allow_implicit_invocation"], False)
+        self.assertEqual((self.agents / "ship/scripts/deliver.py").resolve(),
+                         (self.claude / "ship/scripts/deliver.py").resolve())
 
     def test_standalone_interview_has_no_automatic_adr_dependency(self):
         result = self.install("--harness", "claude", "grill-me")
