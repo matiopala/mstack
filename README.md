@@ -108,6 +108,29 @@ task record holds progress and evidence with links to the acceptance criteria
 and tests. `deliver` uses `design-review` and `blast-radius` when the change
 warrants them.
 
+Invoke `$ship` in Codex or `/ship` in Claude Code and Antigravity for an
+explicit-only delivery workflow alongside `deliver` and `implement`. After the
+approval gate, it separates make-it-work, verification challenges (such as
+mutation or property probes) plus time and memory complexity checks, a dedicated
+`beautify` clarity pass, and `code-review`. Its stdlib-only Python 3.9+ helper
+(`skills/ship/scripts/deliver.py`) stores baselines, input/check digests,
+snapshots, mutation probes (`--restore-after`), child resource metrics
+(`duration_ms`, `cpu_ms`, `peak_rss_kb`), and stage comparisons strictly outside
+the target repository. Explicitly invoking swarm mode (`$ship swarm`,
+`/ship swarm 4`, or `/ship swarm 4 fast`) runs `N` isolated parallel workers
+(default `N=3`, worker and judge models defaulting to `inherit` and declared at
+the approval gate), filters and anonymizes diffs via `deliver.py rank --blind`,
+judges surviving candidates blindly, lands the winning snapshot with
+`deliver.py restore`, and beautifies the winner.
+
+Use `beautify` on its own (`$beautify` or `/beautify`) after tests pass to run a
+focused clarity and modularity pass on a diff, branch, or selected files without
+changing behavior. It applies seven Beck and Ousterhout lenses (using
+`uncomment` for redundant prose), checks observable edge cases, reruns identical
+checks, keeps edits only when the reader clearly benefits (a no-op is a good
+result), and shows one concise snippet or before/after caller. `ship` delegates
+its refinement pass to `beautify`.
+
 `project-plan` defines the overall project and its milestones before detailed
 design. It covers initial planning and asks for missing estimates, deadlines,
 or capacity only when needed to decide scope, sequencing, or feasibility. It
