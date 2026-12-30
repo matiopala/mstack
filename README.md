@@ -24,7 +24,7 @@ supports Codex, Pi, Claude Code, and Google Antigravity.
 | [`correct`](skills/correct/SKILL.md) | Turn a demonstrated engineering mistake into a repository fix and prove the check catches a recurrence. |
 | [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Create reusable, project-local instructions for driving the real app and collecting proof. |
 | [`crux`](skills/crux/SKILL.md) | Write the core edit myself while the agent finds the caller, sets up a runnable case, and probes my change. |
-| [`decompose`](skills/decompose/SKILL.md) | Split a bigger design into reviewable tasks with clear acceptance criteria and proof of completion. |
+| [`decompose`](skills/decompose/SKILL.md) | Split a bigger design into human-reviewable tasks with explicit review lenses, dependencies, and proof of completion. |
 | [`deep-plan`](skills/deep-plan/SKILL.md) | Plan a change whose approach depends on an uncertain assumption, carrying evidence between rounds. |
 | [`deliver`](skills/deliver/SKILL.md) | Work through questions, research, planning, implementation, verification, and review and fixes. |
 | [`design-review`](skills/design-review/SKILL.md) | Challenge a proposed solution and get concrete findings in plain language. |
@@ -130,6 +130,18 @@ changing behavior. It applies seven Beck and Ousterhout lenses (using
 checks, keeps edits only when the reader clearly benefits (a no-op is a good
 result), and shows one concise snippet or before/after caller. `ship` delegates
 its refinement pass to `beautify`.
+
+`decompose` breaks larger specs into small, human-reviewable PR-sized tasks
+centered on one independently defensible engineering decision each, with
+verb-first human titles, open-ended review lenses (`Safety Net`, `Tidy`,
+`Behavior`, `Migration`, `Perf`, `Ops`, `Spike`, `Cleanup`, `Mechanical`, or a
+specific domain lens), a bounded five-gate adversarial critique loop
+(`DELIVERS`, `ONE_THING`, `COLD_REVIEW`, `STOP_HERE`, `RISK_FIRST`), and a
+stdlib Python 3.9+ helper (`skills/decompose/scripts/decompose.py`) that
+deterministically validates DAG waves, implementation and verification
+ownership, repo paths, declared write conflicts, and baseline recovery diffs,
+renders Markdown/Mermaid plans while protecting manually edited task records
+from silent overwrite, and emits `ship`-ready task briefs.
 
 `project-plan` defines the overall project and its milestones before detailed
 design. It covers initial planning and asks for missing estimates, deadlines,

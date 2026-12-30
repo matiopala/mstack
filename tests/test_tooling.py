@@ -264,6 +264,16 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((self.agents / "ship/scripts/deliver.py").resolve(),
                          (self.claude / "ship/scripts/deliver.py").resolve())
 
+    def test_decompose_installation_shares_helper_script_across_harnesses(self):
+        result = self.install("decompose")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = {"decompose", "adr", "design-verification"}
+        self.assert_links(self.agents, expected)
+        self.assert_links(self.claude, expected)
+        self.assert_links(self.antigravity, expected)
+        self.assertEqual((self.agents / "decompose/scripts/decompose.py").resolve(),
+                         (self.claude / "decompose/scripts/decompose.py").resolve())
+
     def test_standalone_interview_has_no_automatic_adr_dependency(self):
         result = self.install("--harness", "claude", "grill-me")
 
